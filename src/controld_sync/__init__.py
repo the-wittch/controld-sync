@@ -4,7 +4,7 @@ from .api import ControlDClient, list_profiles
 from .cache import content_hash, load_cache, save_cache
 from .cli import main
 from .config import API_BASE, _validate_api_base, load_config
-from .errors import SchemaError, SyncError
+from .errors import ApiError, RecoveryError, SchemaError, SyncError
 from .hagezi import generate_hagezi_config
 from .sources import (
     _rule_key,
@@ -18,6 +18,8 @@ from .sync import resolve_profiles, sync_profile
 
 __all__ = [
     "API_BASE",
+    "ApiError",
+    "RecoveryError",
     "ControlDClient",
     "SchemaError",
     "SyncError",

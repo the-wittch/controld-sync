@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from .errors import SyncError
 
 
-def content_hash(domains: Iterable[str]) -> str:
-    payload = "\n".join(sorted(set(domains))).encode("utf-8")
-    return hashlib.sha256(payload).hexdigest()
+def content_hash(rules: Mapping[str, tuple[int, int]] | Iterable[str]) -> str:
+    if isinstance(rules, Mapping):
+        lines = sorted(f"{key}\t{do}\t{status}" for key, (do, status) in rules.items())
+    else:
+        lines = sorted(set(rules))
+    return hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest()
 
 
 def load_cache(path: Path) -> dict[str, Any]:
@@ -19,7 +23,7 @@ def load_cache(path: Path) -> dict[str, Any]:
         return {}
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError) as exc:
         raise SyncError(f"Could not read cache file {path}: {exc}") from exc
     if not isinstance(value, dict) or not all(
         isinstance(k, str)
@@ -31,12 +35,14 @@ def load_cache(path: Path) -> dict[str, Any]:
 
 
 def save_cache(path: Path, cache: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".new")
     try:
+        path.parent.mkdir(parents=True, exist_ok=True)
         temporary.write_text(json.dumps(cache, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         temporary.replace(path)
     except OSError as exc:
+        with contextlib.suppress(OSError):
+            temporary.unlink(missing_ok=True)
         raise SyncError(f"Could not write cache file {path}: {exc}") from exc
 
 

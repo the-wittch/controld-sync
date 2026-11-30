@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import http.client
 import json
+import random
 import time
 import urllib.error
 import urllib.request
@@ -10,7 +12,9 @@ from email.utils import parsedate_to_datetime
 from typing import Any
 
 from .config import API_BASE
-from .errors import SyncError
+from .errors import ApiError, SyncError
+
+MAX_RETRY_DELAY = 120.0
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -30,7 +34,7 @@ def _retry_delay(retry_after: str | None, fallback: float) -> float:
     if not retry_after:
         return fallback
     try:
-        return max(0.0, float(retry_after))
+        return min(MAX_RETRY_DELAY, max(0.0, float(retry_after)))
     except ValueError:
         pass
     try:
@@ -39,7 +43,20 @@ def _retry_delay(retry_after: str | None, fallback: float) -> float:
         return fallback
     if target.tzinfo is None:
         target = target.replace(tzinfo=UTC)
-    return max(0.0, (target - datetime.now(UTC)).total_seconds())
+    return min(MAX_RETRY_DELAY, max(0.0, (target - datetime.now(UTC)).total_seconds()))
+
+
+def _error_fields(detail: Any) -> tuple[int | None, str]:
+    if isinstance(detail, str):
+        try:
+            detail = json.loads(detail)
+        except ValueError:
+            return None, ""
+    error = detail.get("error") if isinstance(detail, dict) else None
+    if not isinstance(error, dict):
+        return None, ""
+    code = error.get("code")
+    return (code if isinstance(code, int) else None), str(error.get("message", ""))
 
 
 def _items(value: Any) -> list[dict[str, Any]]:
@@ -50,6 +67,22 @@ def _items(value: Any) -> list[dict[str, Any]]:
             if key in value:
                 return _items(value[key])
     return []
+
+
+def _list(value: Any, key: str) -> list[dict[str, Any]]:
+    """Return ``body.<key>`` from a listing response, refusing anything else.
+
+    A listing that is quietly read as empty would turn into an empty snapshot
+    right before a folder is deleted, so unexpected shapes are errors.
+    """
+    container = value.get("body", value) if isinstance(value, dict) else None
+    # Control D sends "body": [] in some responses (seen on errors), so allow it here
+    if container == []:
+        return []
+    items = container.get(key) if isinstance(container, dict) else None
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise SyncError(f"Control D returned an unexpected {key} listing")
+    return items
 
 
 def _id(item: dict[str, Any]) -> str | None:
@@ -85,39 +118,64 @@ class ControlDClient:
             payload = json.dumps(body).encode()
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=payload, headers=headers, method=method)
-        attempts = self.max_retries + 1 if method == "GET" else 1
-        for attempt in range(attempts):
-            last = attempt + 1 == attempts
-            backoff = self.backoff * (2**attempt)
+        raw = b""
+        for attempt in range(self.max_retries + 1):
+            last = attempt == self.max_retries
+            delay = self.backoff * (2**attempt) * random.uniform(1.0, 1.25)
             try:
                 with _open(request, timeout=self.timeout) as response:
                     raw = response.read()
                 break
             except urllib.error.HTTPError as exc:
-                if not last and (exc.code == 429 or 500 <= exc.code < 600):
-                    self.sleep(_retry_delay(exc.headers.get("Retry-After"), backoff))
+                # a 429 is refused before it's processed, so it's safe to resend even a write;
+                # a 5xx on a write may have been applied, so only reads retry those
+                retryable = exc.code == 429 or (method == "GET" and 500 <= exc.code < 600)
+                if retryable and not last:
+                    self.sleep(_retry_delay(exc.headers.get("Retry-After"), delay))
                     continue
                 detail = _safe_error(exc.read().decode(errors="replace")[:500], self.token)
-                raise SyncError(
-                    f"Control D API {method} {path} failed ({exc.code}): {detail}"
+                code, message = _error_fields(detail)
+                hint = ""
+                if exc.code in (401, 403):
+                    hint = " (check CONTROLD_API_TOKEN and its permissions)"
+                raise ApiError(
+                    f"Control D API {method} {path} failed ({exc.code}){hint}: {detail}",
+                    exc.code,
+                    code,
+                    message,
                 ) from exc
-            except urllib.error.URLError as exc:
-                if not last:
-                    self.sleep(backoff)
+            except (OSError, http.client.HTTPException) as exc:
+                # timeouts, resets, DNS and TLS failures; URLError is an OSError too
+                if method == "GET" and not last:
+                    self.sleep(delay)
                     continue
-                raise SyncError(
-                    f"Control D API request failed: {_safe_error(str(exc.reason), self.token)}"
+                reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+                unknown = "" if method == "GET" else "; the change may or may not have been applied"
+                raise ApiError(
+                    f"Control D API {method} {path} failed: "
+                    f"{_safe_error(str(reason) or type(exc).__name__, self.token)}{unknown}",
+                    None,
                 ) from exc
         if not raw:
             return {}
         try:
-            return json.loads(raw)
-        except json.JSONDecodeError as exc:
-            raise SyncError(f"Control D returned invalid JSON for {path}") from exc
+            value = json.loads(raw)
+        except ValueError as exc:
+            raise SyncError(f"Control D returned invalid JSON for {method} {path}") from exc
+        if isinstance(value, dict) and value.get("success") is False:
+            code, message = _error_fields(value)
+            raise ApiError(
+                f"Control D API {method} {path} reported failure: "
+                f"{_safe_error(message or json.dumps(value)[:500], self.token)}",
+                200,
+                code,
+                message,
+            )
+        return value
 
 
 def list_profiles(client: ControlDClient) -> list[dict[str, Any]]:
-    return _items(client.request("/profiles"))
+    return _list(client.request("/profiles"), "profiles")
 
 
 __all__ = ["ControlDClient", "list_profiles"]

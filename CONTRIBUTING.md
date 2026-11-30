@@ -1,6 +1,6 @@
 # Contributing
 
-Thank you for contributing to Control D JSON Synchronizer.
+Thank you for contributing to controld-sync.
 
 ## Development setup
 
@@ -29,7 +29,9 @@ pyright
 ## Pull requests
 
 - Keep changes focused and explain behavior changes.
-- Add regression tests for synchronization or parsing changes.
+- Add regression tests for synchronization or parsing changes. Sync changes
+  should cover the failure path too, using the fake API in
+  `tests/test_safety.py`.
 - Do not commit API tokens, local configuration files, cache files, or
   credentials.
 - Keep automated source URLs pinned to immutable commit SHAs.

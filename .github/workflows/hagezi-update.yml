@@ -13,6 +13,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v5.6.0
@@ -24,7 +25,8 @@ jobs:
         id: update
         run: |
           set -euo pipefail
-          python scripts/check_hagezi_update.py --config config.toml --update | tee hagezi-update.txt
+          python scripts/check_hagezi_update.py --config config.toml --update \
+            --report hagezi-update.md | tee hagezi-update.txt
           if git diff --quiet -- config.toml; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -44,13 +46,17 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -am "chore: update HaGeZi commit pins"
           git push --force origin "$branch"
-          if [ -z "$(gh pr list --head "$branch" --state open --json number --jq '.[].number')" ]; then
+          pr="$(gh pr list --head "$branch" --state open --json number --jq '.[].number')"
+          if [ -z "$pr" ]; then
             gh pr create --title "chore: update HaGeZi commit pins" \
-              --body "Automated pin update. CI must pass before merge." \
+              --body-file hagezi-update.md \
               --base "$BASE" --head "$branch" || {
               echo "::error::Could not open the PR. Enable Settings > Actions > General > Allow GitHub Actions to create and approve pull requests."
               exit 1
             }
+          else
+            # the branch was force-pushed with a newer pin, so the old counts are stale
+            gh pr edit "$pr" --body-file hagezi-update.md
           fi
           # PRs opened with GITHUB_TOKEN don't trigger CI, so start it by hand
           gh workflow run ci.yml --ref "$branch"

@@ -1,32 +1,17 @@
-# Control D JSON Synchronizer
+# controld-sync
 
-Sync HaGeZi or arbitrary JSON domain lists into Control D custom-rule
-folders with safe dry runs, action preservation, validation, caching, and
-scheduled GitHub Actions.
+Syncs HaGeZi or other JSON domain lists into Control D custom-rule folders.
+Each configured folder is made to match its source exactly, keeping each
+rule's block/allow action, and can be run by hand or weekly from GitHub
+Actions.
 
 [![CI](https://github.com/the-wittch/controld-sync/actions/workflows/ci.yml/badge.svg)](https://github.com/the-wittch/controld-sync/actions/workflows/ci.yml)
 [![CodeQL](https://github.com/the-wittch/controld-sync/actions/workflows/codeql.yml/badge.svg)](https://github.com/the-wittch/controld-sync/actions/workflows/codeql.yml)
 [![Sync Control D folders](https://github.com/the-wittch/controld-sync/actions/workflows/controld-sync.yml/badge.svg)](https://github.com/the-wittch/controld-sync/actions/workflows/controld-sync.yml)
-[![Dependabot](https://github.com/the-wittch/controld-sync/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/the-wittch/controld-sync/actions/workflows/dependabot/dependabot-updates)
 
-## Features
+## Install
 
-- Supports HaGeZi Control D folder exports and arbitrary JSON sources.
-- Preserves Control D allow/block rule actions.
-- Supports local files, directories, and HTTPS JSON URLs.
-- Maps folders to multiple Control D profiles.
-- Defaults to safe dry-run behavior.
-- Provides atomic replacement with rollback attempts.
-- Detects remote drift and source changes.
-- Uses cache entries scoped by profile and folder.
-- Retries transient API GET failures.
-- Supports profile listing and configuration generation.
-- Includes weekly GitHub Actions synchronization.
-- Uses immutable source commit pins for safer automation.
-
-## Quick start
-
-Install the package in an isolated environment:
+Python 3.11 or newer. There are no runtime dependencies.
 
 ```sh
 python3 -m venv .venv
@@ -34,292 +19,307 @@ python3 -m venv .venv
 python -m pip install .
 ```
 
-```sh
-export CONTROLD_API_TOKEN='your-token'
-
-controld-sync \
-  --config config.toml \
-  --dry-run
-
-controld-sync \
-  --config config.toml \
-  --apply
-```
-
-
-## Setup
-
-Copy [`config.toml.example`](config.toml.example) to `config.toml` and edit the
-profile names, folder sources, and profile-to-folder mappings:
+## Configure
 
 ```sh
 cp config.toml.example config.toml
-```
-
-Create a Control D API token with permission to manage profiles, then export it
-without putting it in a config file:
-
-```sh
 export CONTROLD_API_TOKEN='your-token'
 ```
 
-The API uses `https://api.controld.com` by default. Set
-`CONTROLD_API_BASE_URL` only when using a test proxy.
+The token needs permission to manage profiles. `CONTROLD_API_TOKEN` takes
+precedence over `settings.api_token`; keep the config value empty so the token
+never ends up in a commit.
 
-## Configuration
-
-The configuration has four sections:
-
-- `[settings]`: `api_token`, `dry_run`, `cache_file`, `atomic_replace`, and
-  `fail_on_drift`.
-- `[profiles]`: exact Control D profile names.
-- `[folders]`: folder name to HTTPS JSON URL, local JSON file, or local directory.
-- `[profile_folders]`: which configured folders each profile receives.
-
-The `CONTROLD_API_TOKEN` environment variable overrides `settings.api_token`,
-which is useful for GitHub Actions. `dry_run = true` is the safe default; use
-`--apply` for a write run.
-
-Apply runs persist a SHA-256 hash of each normalized source in `cache_file`
-(default `.controld-sync-cache.json`), keyed by profile and folder with an
-update timestamp. The cache is written atomically and is never written by a
-normal dry run. The hash is informational: remote folders are still checked
-on every run, so out-of-band changes are detected. Use `--check-drift` or
-`fail_on_drift = true` to make drift a hard failure. `--no-cache` disables
-cache access; `--validate` checks remote folders without writing; and
-`--check-updates` fetches every configured upstream source, compares its
-normalized SHA-256 hash with the last successful apply, and reports
-`source_changed` in the JSON summary. It is source-only (it does not query or
-modify Control D groups) and never advances or writes the cache. Successful
-runs also print structured JSON folder summaries suitable for GitHub Actions.
-
-The token is sent only as an HTTPS `Authorization: Bearer` header to the
-configured Control D API base URL, and API redirects are refused so the token
-can't follow one to another host. JSON source URLs are fetched without the
-Control D token, must use HTTPS, and are capped at 16 MiB. Do not put a real token in `config.toml`, because repository
-files, pull requests, and checkout artifacts are not secret storage. Use the
-`CONTROLD_API_TOKEN` GitHub secret instead.
-
-For automated `--apply` runs, pin GitHub-hosted source URLs to immutable commit
-SHA values rather than `main` or another moving branch. The example
-configuration uses reviewed commit pins. The HaGeZi generator resolves a
-branch or tag once and writes the resulting commit SHA into the generated
-configuration. Review and regenerate the file deliberately when updating
-upstream sources.
-
-## Usage
-
-Generate a token-free configuration containing every HaGeZi Control D folder
-and assign them to a Control D profile named `Init`:
-
-```sh
-controld-sync --generate-hagezi-config config.hagezi.toml
-```
-
-The command discovers the current `*-folder.json` files from HaGeZi's GitHub
-repository, reads each folder's `group.group` name, and writes source URLs
-pinned to the resolved Git commit plus a conflict-free `[profile_folders]`
-mapping. Combined lists that share hostnames with smaller folders (for example
-`Most Abused TLDs` vs `Spam TLDs`) stay in `[folders]` but are omitted from the
-profile mapping and listed in a comment. It does not require a Control D token.
-Use `--init-profile-name NAME` to choose a different profile name. Review the
-generated file before applying it; new HaGeZi folders may be added upstream
-over time, so regenerate it when you want to refresh the list.
-`scripts/validate_config.py` (CI) re-downloads mapped sources and fails if any
-profile mapping shares rule hostnames.
-
-List the profiles available to the token:
-
-```sh
-CONTROLD_API_TOKEN='your-token' \
-  controld-sync --config config.local.toml --list-profiles
-```
-
-The output contains each profile name followed by its Control D ID:
-
-```text
-Kids    abc123
-Adults  def456
-```
-
-Dry-run is the default:
-
-```sh
-controld-sync --config config.toml
-```
-
-Apply the changes:
-
-```sh
-controld-sync --config config.toml --apply
-```
-
-Validate without changing Control D:
-
-```sh
-controld-sync --config config.toml --validate
-```
-
-The synchronizer only removes rules in mapped folders, so other custom rules
-are untouched. It refuses to write when a source contains no valid domains.
-Control D folder exports retain each rule's `action.do` and `action.status`
-values, so HaGeZi allow folders are imported as allow rules rather than being
-treated as block rules. Generic JSON sources without action metadata default to
-`do = 0`, `status = 1`.
-When a mapped folder changes, apply mode snapshots the previous rules in
-memory, deletes the folder (Control D custom rules are unique per profile, so
-they cannot be copied into a live backup group), recreates it with the desired
-set, and validates the result. Leftover `<folder>_OLD` / `<folder>_NEW` groups
-from interrupted runs are cleaned up first; backup names are shortened safely
-to Control D's 32-character limit. GET requests retry transient failures with
-`Retry-After`/exponential backoff; write requests are never replayed
-automatically.
-If validation or a later API request fails after the original folder was
-deleted, it attempts to recreate the folder from the in-memory snapshot.
-Set `atomic_replace = false` to use the incremental add/remove update strategy
-instead. Mapped folders for the same profile must not share rule hostnames;
-overlapping sources fail before any writes.
-
-The Control D/HaGeZi folder format works directly:
-
-```json
-{"group": {"group": "Badware Hoster"}, "rules": [{"PK": "ads.example"}]}
-```
-
-Control D exports are validated strictly: `group.group` must be a non-empty
-string, `rules` must be an array, and every rule must contain a valid `PK`.
-Generic JSON lists and nested domain objects remain supported.
-
-Control D selector rules such as `@RU`, `@CN`, and `@NG` are also supported.
-For GitHub-hosted JSON, use an immutable `raw.githubusercontent.com` URL rather
-than the normal GitHub `/blob/` page URL. For example:
+`config.toml` has four tables:
 
 ```toml
-"Potentially Malicious IPs" = "https://raw.githubusercontent.com/yokoffing/Control-D-Config/0b9b90d4eeada5d9ca60c532e7ee6dcf8f9a967c/folders/potentially-malicious-ips.json"
-```
+[settings]
+api_token = ""
+dry_run = true                 # writes need --apply
+cache_file = ".controld-sync-cache.json"
+atomic_replace = true          # false: add/remove individual rules instead
+fail_on_drift = false
+max_removed_ratio = 0.5        # see "Safeguards"
+recovery_dir = ".controld-sync-recovery"
 
-Generic JSON may be a list of domain strings, nested objects containing
-`domain`, `hostname`, `host`, `PK`, `domains`, `hosts`, `entries`, or `rules`,
-or a combination:
+[profiles]
+names = ["Kids", "Adults"]     # exact Control D profile names
 
-```json
-["ads.example", "tracker.example"]
-```
-
-The script batches additions in groups of 500 and normalizes case, trailing
-dots, and `||example^` entries. A `www.` prefix is kept, since Control D rules
-also match subdomains and stripping it would widen the rule. Control D wildcard PKs such as `*.ACTOR` and
-`*.edu.eu` are preserved; bare domains are lowercased.
-
-## Local files
-
-A `[folders]` source can also be a local JSON file or a directory of JSON files,
-relative to the config file:
-
-```sh
-mkdir -p lists
-curl -fsSL 'https://raw.githubusercontent.com/hagezi/dns-blocklists/main/controld/badware-hoster-folder.json' \
-  -o lists/badware-hoster.json
-```
-
-```toml
 [folders]
-"Badware Hoster" = "lists"
+"Badware Hoster" = "https://raw.githubusercontent.com/hagezi/dns-blocklists/<sha>/controld/badware-hoster-folder.json"
+"Local list" = "lists/local.json"
+
+[profile_folders]
+Kids = ["Badware Hoster", "Local list"]
+Adults = ["Badware Hoster"]
 ```
 
-Check the source format before using it; plain hosts or Adblock files should be
-converted to JSON first.
+Paths are relative to the config file. The tool only touches folders named in
+`[profile_folders]`; other folders and rules in the profile are left alone.
+Settings are type-checked, so `dry_run = "false"` is an error rather than a
+truthy string.
 
-## Weekly GitHub Action
+Control D allows a hostname only once per profile, so two folders mapped to
+the same profile must not share rules. That is checked before anything is
+written, and the profile is skipped if they do.
 
-The repository includes [the weekly workflow](.github/workflows/controld-sync.yml).
-It runs every Sunday at 03:00 UTC and can also be started manually from the
-Actions tab.
-
-Configure these repository settings before enabling it:
-
-- Add a repository **secret** named `CONTROLD_API_TOKEN`.
-- Commit `config.toml` after removing `settings.api_token`, or keep it private
-  and configure the workflow accordingly.
-- Put local JSON files referenced by the config in the repository.
-
-The workflow uses `--apply`, so it updates Control D folders on every run.
-The API token is passed through the environment and is not written to logs.
-
-The CLI processes every mapped folder even when one fails, prints a structured
-`folders` summary plus a `failures` summary, and exits nonzero after processing
-all folders. This makes partial failures visible without hiding successful
-work.
-
-Check the installed version with:
+To start from every HaGeZi folder:
 
 ```sh
-controld-sync --version
+controld-sync --generate-hagezi-config config.hagezi.toml --init-profile-name Kids
 ```
 
-## Dependabot
+This resolves HaGeZi's `main` (or `--hagezi-ref`) to a commit, writes source
+URLs pinned to it, and maps a conflict-free subset of folders to the profile.
+Overlapping combined lists stay in `[folders]` and are listed in a comment.
+No token is needed.
 
-Dependabot checks the pinned GitHub Actions used by the workflow and opens
-reviewable pull requests when updates are available. It runs weekly and does
-not update the pinned HaGeZi source commits; regenerate `config.toml` manually
-when you intentionally want to update those sources.
+## Sources
 
-The restricted auto-merge workflow reads the update type from
-`dependabot/fetch-metadata` (which also covers grouped updates), waits for CI to
-pass, then squash-merges GitHub Actions patch/minor updates whose diff only
-changes `uses:` lines in workflow files. Review major updates manually.
+A source is an HTTPS URL, a local JSON file, or a directory of `*.json` files.
+Downloads are capped at 16 MiB, must stay on HTTPS through redirects, and never
+see the Control D token. Pin GitHub URLs to a commit SHA rather than a branch,
+so a scheduled run only applies changes you've reviewed.
 
-## Security and maintenance
+**Control D folder exports** (what HaGeZi publishes) are read strictly:
 
-The CodeQL workflow uses GitHub's built-in Python analysis. Configuration
-validation checks TOML syntax, mappings, HTTPS sources, immutable 40-character
-GitHub commit URLs, and rejects committed API tokens. Run it locally with
-`python3 scripts/validate_config.py config.toml`.
+```json
+{"group": {"group": "Badware Hoster", "action": {"do": 0, "status": 1}},
+ "rules": [{"PK": "ads.example", "action": {"do": 0, "status": 1}}]}
+```
 
-The scheduled HaGeZi checker compares `config.toml` pins with the upstream
-`main` commit. When safe, it changes only those pins on an automation branch,
-opens a reviewable PR, and starts CI on it (PRs opened by `GITHUB_TOKEN` don't
-trigger CI on their own); it never changes production configuration directly.
-It needs **Settings → Actions → General → Allow GitHub Actions to create and
-approve pull requests** enabled, and fails the run if it can't open the PR.
+`group.group` must be set and every rule needs a valid `PK`. A rule's `action`
+falls back to the group's, then to block. Only `do` 0 (block) and 1 (allow)
+and `status` 0/1 are accepted; redirect rules aren't supported because the
+tool doesn't carry their target.
 
-Scheduled sync failures open a GitHub issue with a link to the failed run, or
-comment on the existing open one. The workflow needs repository
-`issues: write` permission for this notification.
-Tag pushes matching `v*.*.*` run validation and create a GitHub Release with
-generated notes through [`release.yml`](.github/workflows/release.yml).
+**Generic JSON** is a list of domains, or objects holding them under
+`domain`, `hostname`, `host`, `PK`, `domains`, `hosts`, `entries` or `rules`:
+
+```json
+["ads.example", {"hosts": ["tracker.example"]}]
+```
+
+Every generic entry becomes a block rule. Generic sources that carry an
+`action` field are rejected, so an allow list in an unrecognised shape can't
+quietly turn into blocks. Invalid entries are dropped with a warning; if more
+than half are invalid the source is rejected, since that usually means the
+wrong format (a hosts file, say).
+
+In a directory, each file is parsed on its own and the results merged. Two
+files giving the same rule different actions is an error.
+
+Normalisation: lowercase, surrounding whitespace and a trailing dot removed,
+`||example.com^` becomes `example.com`. `www.` is kept, because Control D rules
+also match subdomains and stripping it would widen the rule. Control D
+selectors like `@RU` and wildcard PKs like `*.ACTOR` or `*.edu.eu` are kept as
+written. Hostnames must be ASCII (use punycode for IDNs), with labels of at
+most 63 characters.
+
+## Run
+
+```sh
+controld-sync                      # dry run: show what would change
+controld-sync --apply              # make the changes
+controld-sync --validate           # fail if any folder differs from its source
+controld-sync --check-updates      # compare sources with the last apply only
+controld-sync --list-profiles      # profile names and IDs for this token
+```
+
+Common flags:
+
+- `--config PATH` (default `config.toml`).
+- `--check-drift`, or `fail_on_drift = true`: treat any difference as a
+  failure, including in a dry run.
+- `--allow-large-removals`: bypass `max_removed_ratio` for this run.
+- `--summary-file PATH`: write the run result as JSON (below).
+- `--no-cache`: don't read or write the cache.
+
+Exit codes: 0 when every folder succeeded, 1 when anything failed, 2 for bad
+arguments, 130 when interrupted.
+
+Each folder prints a line such as `[profile-id] add 192, remove 157, total
+1271`, and a run ends with a one-line JSON `{"folders": [...]}` and, if
+anything failed, `{"failures": [...]}`. The summary file holds both:
+
+```json
+{
+  "result": "success | partial | failed | interrupted",
+  "mode": "apply | dry-run | validate | check-updates",
+  "checked_at": "2026-11-29T11:08:18+00:00",
+  "cache_updated": true,
+  "folders": [{
+    "profile": "Kids", "profile_id": "abc123", "folder": "Badware Hoster",
+    "mode": "replace", "desired": 1271, "additions": 192, "removals": 157,
+    "action_changes": 0, "unchanged": 1079, "skipped": [], "verified": true,
+    "source_hash": "…", "previous_source_hash": "…", "source_changed": true,
+    "checked_at": "…"
+  }],
+  "failures": [{"profile": "Kids", "folder": "Spam TLDs", "error": "…"}]
+}
+```
+
+Folder `mode` is `create`, `replace`, `incremental`, `unchanged`, `validate`,
+`dry-run` or `check-updates`. `verified` is true only when the remote folder was read back after
+the change and matched the source.
+
+## How an apply works
+
+Every mapped source is fetched and the config checked before Control D is
+touched. A broken mapping (an unknown folder, a profile with no folders, a
+duplicate) stops the run before the first request. A source that fails to load
+only skips the folders that use it.
+
+For each folder:
+
+1. Read the remote rules twice until two reads agree. A response in an
+   unexpected shape, or a rule the tool can't parse, is an error, so a bad read
+   can't turn into an empty snapshot.
+2. Compare with the source. No difference means no writes.
+3. Check the safeguards (below).
+4. Write the change and read the folder back. The run counts the folder as
+   done only if the read-back matches.
+
+With `atomic_replace = true` (the default), a folder that gains or loses rules
+is replaced: it is deleted and recreated with the full set. Control D has no
+transactions or rename, and a hostname can't be in two folders at once, so
+there's no way to build the new folder alongside the old one. Before the
+delete, the tool:
+
+- writes a snapshot of the current folder to `recovery_dir`, in Control D
+  export format, and reads it back to check it;
+- reads the folder once more and stops if it changed in the meantime.
+
+If anything fails after the delete, including Ctrl-C or a cancelled Actions
+run, the tool rebuilds the folder from the snapshot and reads it back. A
+verified restore deletes the snapshot and reports the original error. If the
+restore can't be verified, the error says so and names the snapshot file, and
+the rest of that profile's folders are skipped. To put the folder back, point
+a `[folders]` entry at the snapshot and apply:
+
+```toml
+"Badware Hoster" = ".controld-sync-recovery/abc123-Badware-Hoster-1a2b3c4d-20261129T110818Z.json"
+```
+
+With `atomic_replace = false`, rules are added and removed individually (an
+action change is a delete and re-add). This makes fewer changes at once, but a
+failure partway leaves the folder partly updated until the next run.
+
+A rule whose hostname already exists elsewhere in the profile (a manual rule,
+or a folder this tool doesn't manage) is skipped with a warning and listed in
+`skipped`. Control D rejects the whole batch for one such rule, so the tool
+drops it and resends the rest. More than 25 in one folder stops the folder.
+During a replace, a skipped rule that was in the old folder means Control D is
+still holding the deleted rules, which is treated as a failure and restored.
+
+### Safeguards
+
+- An empty source is never applied.
+- `max_removed_ratio` (default 0.5): a folder of 50 or more rules that would
+  lose more than this share is refused, in dry runs too, so a truncated
+  upstream file can't wipe it. Use `--allow-large-removals` once you've checked
+  the change is real, or raise the setting. `1` turns it off.
+- Two folders with the same name in a profile, or two profiles with the same
+  name, are errors rather than a guess.
+- `--apply` takes an exclusive lock (`<cache_file>.lock`) so two local runs
+  can't interleave. The OS releases it if the process dies, so it can't go
+  stale. It doesn't protect against a run on another machine; the Actions
+  workflow has its own concurrency group.
+
+### API errors
+
+GET requests retry timeouts, connection errors, 429 and 5xx up to three times,
+with exponential backoff and jitter, honouring `Retry-After` up to 120
+seconds. Writes retry only on 429, which Control D refuses before processing.
+A write that times out is not resent. The error says its outcome is unknown,
+and a replace treats it like any other failure: it checks what's actually
+there and restores. 401/403 errors point at the token. A 200 response with
+`"success": false` is treated as an error.
+
+The token is only sent to `https://api.controld.com`. `--api-base` and
+`CONTROLD_API_BASE_URL` accept that host or a loopback address for testing.
+Redirects are refused so the token can't follow one, and the token is
+redacted from error messages.
+
+### Cache
+
+After a successful apply, each folder's normalised source hash (rules and
+actions) is stored in `cache_file`, keyed by profile ID and folder. It only
+drives the `source_changed` field and `--check-updates`; every run still
+compares against Control D itself. Failed folders are dropped from the cache,
+dry runs and `--validate` don't write it, and a corrupt cache file is ignored
+with a warning.
+
+## GitHub Actions
+
+[`controld-sync.yml`](.github/workflows/controld-sync.yml) runs `--apply` every
+Sunday at 03:00 UTC and can be started from the Actions tab. To use it:
+
+- add a repository secret `CONTROLD_API_TOKEN`;
+- commit `config.toml` with `api_token = ""`, plus any local lists it uses.
+
+The job has a 30-minute timeout and one run at a time. The step summary shows
+the result and the full log. A manual run has an `allow_large_removals` option
+for when the removal safeguard has stopped a change you've checked. When a
+run fails or is cancelled, `.controld-sync-recovery/` and the JSON summary are
+uploaded as an artifact kept for 30 days. The runner's disk is gone after the
+job, so the artifact is the only copy of a snapshot from a failed restore.
+Scheduled failures open an issue, or comment on the open one.
+
+[`hagezi-update.yml`](.github/workflows/hagezi-update.yml) checks weekly for a
+newer HaGeZi commit and opens a PR that only changes the pinned SHAs, then
+starts CI on it. The PR description lists each folder whose rules change, with
+counts before and after, rules added and removed, and action changes. Mapped
+folders come first, and any that would trip `max_removed_ratio` are flagged.
+Run `python scripts/check_hagezi_update.py --report report.md` to see the same
+table locally without changing anything. Nothing is applied until you merge
+the PR. It needs **Settings →
+Actions → General → Allow GitHub Actions to create and approve pull requests**.
+
+Dependabot updates action pins weekly. The auto-merge workflow merges
+patch/minor Actions updates once CI passes, and only if the diff changes
+nothing but `uses:` lines. CI runs tests, ruff, pyright and
+`scripts/validate_config.py` (which downloads every mapped source and checks
+for overlaps) on Python 3.11 to 3.14. CodeQL runs on pushes, PRs and weekly.
+Tags matching `v*.*.*` create a GitHub release.
+
+## Troubleshooting
+
+- **`Custom Rule already exists: <host>`** no longer fails a folder; the rule
+  is skipped and listed. To find where it lives, search for the hostname in
+  the Control D dashboard. Either remove it there, or leave it if the other
+  folder is meant to own it.
+- **`refusing to remove N of M rules`**: compare the source with the previous
+  pin. If the drop is real, rerun with `--allow-large-removals`.
+- **`N folders are named …`**: rename or delete the extra folder in Control D.
+- **`changed while this run was reading it`**: something else edited the
+  folder mid-run. Nothing was modified; run again.
+- **`restoring … also failed`**: the folder may be missing or partial. Restore
+  it from the named snapshot as described above (from the run's artifact in
+  Actions).
+- **`Invalid session` / 401**: the token is wrong, expired or missing.
 
 ## Limitations
 
-- Control D may deduplicate rules across folders, so source and remote counts
-  may differ.
-- Atomic replacement is best-effort because the Control D API does not expose a
-  transaction or rename/swap primitive.
-- Source updates require reviewing regenerated commit pins before deployment.
-- GitHub Actions requires a `CONTROLD_API_TOKEN` repository secret.
-- Arbitrary JSON action metadata is supported when it follows the Control D
-  folder schema; generic JSON without action metadata defaults to blocking
-  rules.
+- Replacement isn't atomic. Between the delete and the verified rebuild,
+  devices using the profile see the folder missing, and a crash in that window
+  (power loss, `kill -9`) leaves it missing until you restore the snapshot or
+  the next run recreates it from the source.
+- The lock only covers runs on one machine. A local apply and an Actions run
+  at the same time can still collide. The pre-delete check catches most of
+  that, but not all.
+- Control D's API behaviour (response shapes, error codes such as 40003) is
+  taken from observed responses; it isn't formally documented.
 
-## Contributing
-
-Before opening a pull request, run:
+## Development
 
 ```sh
-python3 -m unittest discover -s tests -v
-python3 -m py_compile src/controld_sync/*.py scripts/*.py
-python3 scripts/validate_config.py config.toml
+python -m pip install -e '.[dev]'
+python -m unittest discover -s tests -v
+ruff check . && ruff format --check . && pyright
+python scripts/validate_config.py config.toml
 ```
 
-Keep credentials out of commits, issues, pull requests, and workflow output.
-Changes to synchronization behavior should include a focused regression test.
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for the full development and pull
-request guidelines. User-visible changes should be recorded in
-[`CHANGELOG.md`](CHANGELOG.md).
-See [`AI_DISCLOSURE.md`](AI_DISCLOSURE.md) for information about AI-assisted
-development and maintainer responsibility.
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).
+The tests use an in-memory fake of the Control D API and need no token.
+See [`CONTRIBUTING.md`](CONTRIBUTING.md), [`SECURITY.md`](SECURITY.md) and
+[`AI_DISCLOSURE.md`](AI_DISCLOSURE.md). Licensed under [MIT](LICENSE).
