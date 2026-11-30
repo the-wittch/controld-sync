@@ -16,3 +16,6 @@ venv/
 sync-summary.txt
 .DS_Store
 *.notes
+.controld-sync-cache.json.lock
+.controld-sync-recovery/
+sync-summary.json

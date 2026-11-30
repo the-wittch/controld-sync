@@ -2,6 +2,75 @@
 
 All notable changes to this project are documented here.
 
+## [Unreleased]
+
+### Fixed
+
+- A rule whose hostname already exists elsewhere in the profile no longer fails
+  the whole folder (`Custom Rule already exists`, code 40003). It is skipped,
+  reported with a warning and listed under `skipped` in the summary.
+- An interrupted replace (Ctrl-C, SIGTERM, a cancelled Actions run) now
+  restores the folder. Before, only some exception types triggered the
+  rollback, and the snapshot existed only in memory.
+- Remote reads in an unexpected shape, or containing a rule that can't be
+  parsed, are errors. Before, they could become an empty or partial snapshot
+  just before the folder was deleted.
+- Incremental updates, newly created folders and restores are read back and
+  verified. Only verified folders count as successful.
+- `--validate` fails when the remote folder doesn't exist.
+- Directory sources keep each file's rule actions; allow exports in a
+  directory were being uploaded as block rules.
+- Network timeouts and connection errors are reported per folder instead of
+  aborting the run as "invalid configuration or local file".
+- API responses with `"success": false` are treated as errors.
+- Malformed, deeply nested or non-UTF-8 JSON gives an error instead of a
+  traceback.
+
+### Changed
+
+- Apply no longer deletes groups named `<folder>_OLD` / `<folder>_NEW`. The
+  tool hasn't created them since 1.1.3, so the cleanup could only remove
+  folders you made yourself.
+- New `max_removed_ratio` setting (default 0.5): a folder of 50+ rules that
+  would lose more than that share is refused unless `--allow-large-removals`
+  is passed. The weekly workflow has a matching manual-run option.
+- Config is checked in full before the first API request: unknown or duplicate
+  folders in a mapping, profiles without folders, and settings of the wrong
+  type (`dry_run = "false"`) are errors.
+- Duplicate folder names in a profile, or duplicate profile names, are errors
+  instead of silently using the first match.
+- Generic JSON sources with `action` fields, sources where most entries are
+  invalid, and Control D rules with `do` other than 0/1 (redirects) are
+  rejected.
+- The cache hash includes rule actions, so allow/block flips upstream show as
+  `source_changed`. Every folder reports `source_changed: true` once after
+  upgrading.
+- Only sources used in `[profile_folders]` are downloaded.
+- Writes are retried after a 429. Retries use jitter, and `Retry-After` is
+  capped at 120 seconds.
+- After an unrecovered failure, the rest of that profile's folders are skipped.
+
+### Added
+
+- Before a replace deletes a folder, its rules are saved to `recovery_dir`
+  (default `.controld-sync-recovery`) in Control D export format. The snapshot
+  is kept if a restore can't be verified, and can be used directly as a source.
+  The workflow uploads it as an artifact when a run fails or is cancelled.
+- Just before the delete, the folder is read again, and the replace stops if
+  it changed.
+- `--summary-file PATH` writes the run result (`success`, `partial`, `failed`
+  or `interrupted`) and per-folder details as JSON.
+- Apply runs take a lock so two local runs can't interleave.
+- Timeouts on every workflow job.
+- The HaGeZi pin-update PR lists per-folder rule counts (before, after, added,
+  removed, action changes) and flags folders the removal limit would stop.
+  `scripts/check_hagezi_update.py --report PATH` writes the same table.
+
+### Security
+
+- `--api-base` rejects URLs containing credentials.
+- Local source files are capped at 16 MiB, like downloads.
+
 ## [1.2.0] - 2026-10-28
 
 ### Fixed

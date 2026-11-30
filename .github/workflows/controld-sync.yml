@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 3 * * 0"
   workflow_dispatch:
+    inputs:
+      allow_large_removals:
+        description: "Apply even if a folder loses more than max_removed_ratio of its rules"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +21,7 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source lists
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
@@ -34,6 +40,7 @@ jobs:
         shell: bash
         env:
           CONTROLD_API_TOKEN: ${{ secrets.CONTROLD_API_TOKEN }}
+          ALLOW_LARGE_REMOVALS: ${{ inputs.allow_large_removals || false }}
         run: |
           set -euo pipefail
           test -n "$CONTROLD_API_TOKEN" || {
@@ -44,9 +51,13 @@ jobs:
             echo "::error::Create config.toml from config.toml.example."
             exit 1
           }
+          args=(--config config.toml --apply --summary-file sync-summary.json)
+          if [ "$ALLOW_LARGE_REMOVALS" = "true" ]; then
+            args+=(--allow-large-removals)
+          fi
           status=0
-          controld-sync --config config.toml --apply 2>&1 | tee sync-summary.txt || status=$?
-          echo "Sync completed with status ${status}; all mapped folders were attempted."
+          controld-sync "${args[@]}" 2>&1 | tee sync-summary.txt || status=$?
+          echo "Sync finished with status ${status}."
           exit "$status"
 
       - name: Publish sync summary
@@ -56,6 +67,10 @@ jobs:
           {
             echo "## Control D sync"
             echo
+            if test -f sync-summary.json; then
+              echo "Result: **$(jq -r .result sync-summary.json)**"
+              echo
+            fi
             if test -f sync-summary.txt; then
               echo '```text'
               cat sync-summary.txt
@@ -64,6 +79,20 @@ jobs:
               echo "The sync command did not produce a summary."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # a replace that couldn't be rolled back leaves its snapshot here; the runner's disk is
+      # gone after the job, so this artifact is the only copy
+      - name: Keep recovery snapshots
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: controld-sync-recovery-${{ github.run_id }}
+          path: |
+            .controld-sync-recovery/
+            sync-summary.json
+          if-no-files-found: ignore
+          include-hidden-files: true
+          retention-days: 30
 
       - name: Notify GitHub issue on scheduled failure
         if: failure() && github.event_name == 'schedule'

@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -27,7 +28,6 @@ from controld_sync import (
 from controld_sync.api import ControlDClient
 from controld_sync.sources import parse_folder_rules
 from controld_sync.sync import (
-    _backup_name,
     find_folder_overlaps,
     resolve_profiles,
     select_non_overlapping_folders,
@@ -46,6 +46,22 @@ def _load_validate_config():
 
 
 validate = _load_validate_config()
+
+
+def _load_hagezi_checker():
+    scripts = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(scripts))
+    spec = importlib.util.spec_from_file_location(
+        "check_hagezi_update", scripts / "check_hagezi_update.py"
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("could not load check_hagezi_update.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+hagezi_checker = _load_hagezi_checker()
 
 
 class LoadDomainsTests(unittest.TestCase):
@@ -151,9 +167,6 @@ class LoadDomainsTests(unittest.TestCase):
             save_cache(path, {"profile:folder": {"hash": "abc", "updated_at": "now"}})
             self.assertEqual(load_cache(path)["profile:folder"]["hash"], "abc")
 
-    def test_backup_names_are_at_most_32_characters(self):
-        self.assertLessEqual(len(_backup_name("a" * 100, "OLD")), 32)
-
     def test_get_retries_but_post_does_not(self):
         class Response:
             def __enter__(self):
@@ -190,10 +203,8 @@ class LoadDomainsTests(unittest.TestCase):
             ("GET", "/profiles/profile-1/groups"): {
                 "body": {"groups": [{"name": "Ads", "PK": "group-1"}]}
             },
-            ("GET", "/profiles/profile-1/rules/group-1"): {
-                "body": {"rules": [{"PK": "old.example", "action": {"do": 0, "status": 1}}]}
-            },
         }
+        remote = {"old.example"}
         requests = []
 
         class Response:
@@ -216,9 +227,15 @@ class LoadDomainsTests(unittest.TestCase):
             requests.append((method, path, body, request.headers["Authorization"]))
             if (method, path) in responses:
                 return Response(responses[(method, path)])
+            if method == "GET" and path == "/profiles/profile-1/rules/group-1":
+                rules = [{"PK": key, "action": {"do": 0, "status": 1}} for key in sorted(remote)]
+                return Response({"body": {"rules": rules}})
             if method == "POST" and path == "/profiles/profile-1/rules":
+                assert isinstance(body, dict)
+                remote.update(body["hostnames"])
                 return Response({})
             if method == "DELETE" and path == "/profiles/profile-1/rules/old.example":
+                remote.discard("old.example")
                 return Response({})
             raise AssertionError(f"unexpected Control D request: {method} {path}")
 
@@ -238,7 +255,7 @@ class LoadDomainsTests(unittest.TestCase):
                 atomic=False,
             )
 
-        self.assertEqual(result, (1, 1))
+        self.assertEqual((result.additions, result.removals), (1, 1))
         self.assertEqual(
             [(method, path) for method, path, _, _ in requests],
             [
@@ -246,13 +263,15 @@ class LoadDomainsTests(unittest.TestCase):
                 ("GET", "/profiles/profile-1/groups"),
                 ("GET", "/profiles/profile-1/rules/group-1"),
                 ("GET", "/profiles/profile-1/rules/group-1"),
-                ("GET", "/profiles/profile-1/groups"),
                 ("POST", "/profiles/profile-1/rules"),
                 ("DELETE", "/profiles/profile-1/rules/old.example"),
+                ("GET", "/profiles/profile-1/rules/group-1"),
+                ("GET", "/profiles/profile-1/rules/group-1"),
             ],
         )
-        self.assertEqual(requests[5][2]["hostnames"], ["new.example"])
-        self.assertEqual(requests[5][2]["group"], "group-1")
+        self.assertEqual(requests[4][2]["hostnames"], ["new.example"])
+        self.assertEqual(requests[4][2]["group"], "group-1")
+        self.assertTrue(result.verified)
         self.assertTrue(all(headers == "Bearer secret" for _, _, _, headers in requests))
 
     def test_find_folder_overlaps_reports_shared_rules(self):
@@ -368,7 +387,7 @@ class LoadDomainsTests(unittest.TestCase):
                 atomic=True,
             )
 
-        self.assertEqual(result, (1, 1))
+        self.assertEqual((result.additions, result.removals), (1, 1))
         methods = [(method, path) for method, path, _ in requests]
         delete_at = methods.index(("DELETE", "/profiles/profile-1/groups/group-1"))
         create_at = methods.index(("POST", "/profiles/profile-1/groups"))
@@ -377,6 +396,104 @@ class LoadDomainsTests(unittest.TestCase):
         self.assertLess(create_at, rules_at)
         self.assertEqual(requests[rules_at][2]["hostnames"], ["new.example"])
         self.assertEqual(requests[rules_at][2]["group"], "group-2")
+
+    def test_rule_existing_elsewhere_in_profile_is_skipped(self):
+        state = {"groups": [{"name": "Ads", "PK": "group-1"}], "new_rules": []}
+        posts = []
+
+        class Response:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.payload
+
+        def opener(request, timeout):
+            path = request.full_url.removeprefix("https://api.controld.test")
+            method = request.method
+            body = json.loads(request.data) if request.data else {}
+            if method == "GET" and path == "/profiles/profile-1/groups":
+                return Response({"body": {"groups": list(state["groups"])}})
+            if method == "GET" and path == "/profiles/profile-1/rules/group-1":
+                return Response({"body": {"rules": [{"PK": "old.example"}]}})
+            if method == "GET" and path == "/profiles/profile-1/rules/group-2":
+                return Response({"body": {"rules": [{"PK": rule} for rule in state["new_rules"]]}})
+            if method == "DELETE" and path == "/profiles/profile-1/groups/group-1":
+                state["groups"] = []
+                return Response({})
+            if method == "POST" and path == "/profiles/profile-1/groups":
+                state["groups"] = [{"name": body["name"], "PK": "group-2"}]
+                return Response({"body": {"groups": [{"PK": "group-2"}]}})
+            if method == "POST" and path == "/profiles/profile-1/rules":
+                posts.append(body["hostnames"])
+                if "taken.example" in body["hostnames"]:
+                    detail = json.dumps(
+                        {
+                            "body": [],
+                            "success": False,
+                            "error": {
+                                "message": "Custom Rule already exists: taken.example",
+                                "code": 40003,
+                            },
+                        }
+                    ).encode()
+                    raise urllib.error.HTTPError(
+                        request.full_url, 400, "Bad Request", Message(), io.BytesIO(detail)
+                    )
+                state["new_rules"].extend(body["hostnames"])
+                return Response({})
+            raise AssertionError(f"unexpected Control D request: {method} {path}")
+
+        client = ControlDClient("secret", base_url="https://api.controld.test")
+        with patch("controld_sync.api._open", opener), patch("sys.stdout", io.StringIO()) as out:
+            result = sync_profile(
+                client,
+                "profile-1",
+                "Ads",
+                {"new.example": (0, 1), "taken.example": (0, 1)},
+                apply=True,
+                atomic=True,
+            )
+
+        self.assertEqual((result.additions, result.removals), (1, 1))
+        self.assertEqual(posts, [["new.example", "taken.example"], ["new.example"]])
+        self.assertIn("taken.example already exists elsewhere", out.getvalue())
+
+    def test_other_rule_errors_still_fail(self):
+        class Response:
+            def __init__(self, payload):
+                self.payload = json.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return self.payload
+
+        def opener(request, timeout):
+            path = request.full_url.removeprefix("https://api.controld.test")
+            if request.method == "GET" and path == "/profiles/profile-1/groups":
+                return Response({"body": {"groups": []}})
+            if request.method == "POST" and path == "/profiles/profile-1/groups":
+                return Response({"body": {"groups": [{"PK": "group-2"}]}})
+            detail = json.dumps({"error": {"message": "Invalid hostname", "code": 40000}}).encode()
+            raise urllib.error.HTTPError(
+                request.full_url, 400, "Bad Request", Message(), io.BytesIO(detail)
+            )
+
+        client = ControlDClient("secret", base_url="https://api.controld.test")
+        with patch("controld_sync.api._open", opener), patch("sys.stdout", io.StringIO()):
+            with self.assertRaisesRegex(SyncError, "Invalid hostname"):
+                sync_profile(client, "profile-1", "Ads", {"new.example": (0, 1)}, apply=True)
 
     def test_www_prefix_is_kept(self):
         self.assertEqual(_rule_key("www.example.com"), "www.example.com")
@@ -461,6 +578,47 @@ class LoadDomainsTests(unittest.TestCase):
                 sync_profile(
                     client, "profile-1", "Ads", {"new.example": (0, 1)}, apply=True, atomic=True
                 )
+
+
+class HageziReportTests(unittest.TestCase):
+    def folder(self, path: Path, keys: list[str], do: int = 0) -> None:
+        rules = [{"PK": key, "action": {"do": do, "status": 1}} for key in keys]
+        path.write_text(json.dumps({"group": {"group": path.stem}, "rules": rules}))
+
+    def config(self, ads: str, allow: str, spare: str) -> str:
+        return (
+            '[settings]\napi_token = ""\n[profiles]\nnames = ["Kids"]\n'
+            f'[folders]\n"Ads" = "{ads}"\n"Allow" = "{allow}"\n"Spare" = "{spare}"\n'
+            '[profile_folders]\nKids = ["Ads", "Allow"]\n'
+        )
+
+    def test_report_counts_changes_per_folder_and_flags_large_removals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("old", "new"):
+                (root / name).mkdir()
+            self.folder(root / "old/ads.json", [f"r{i}.example" for i in range(100)])
+            self.folder(root / "new/ads.json", [f"r{i}.example" for i in range(10)])
+            self.folder(root / "old/allow.json", ["a.example"], do=0)
+            self.folder(root / "new/allow.json", ["a.example", "b.example"], do=1)
+            self.folder(root / "old/spare.json", ["s.example"])
+            self.folder(root / "new/spare.json", ["s.example"])
+            old = self.config("old/ads.json", "old/allow.json", "old/spare.json")
+            new = self.config("new/ads.json", "new/allow.json", "new/spare.json")
+            changes = hagezi_checker.folder_changes(old, new, root)
+            report = hagezi_checker.render_report(changes, {"a" * 40}, "b" * 40)
+
+        rows = {row["folder"]: row for row in changes}
+        self.assertEqual(
+            (rows["Ads"]["before"], rows["Ads"]["after"], rows["Ads"]["removed"]), (100, 10, 90)
+        )
+        self.assertTrue(rows["Ads"]["over_limit"])
+        self.assertEqual((rows["Allow"]["added"], rows["Allow"]["actions"]), (1, 1))
+        self.assertIn("| Ads ⚠️ | Kids | 100 | 10 | +0 | −90 | 0 |", report)
+        self.assertIn("| Allow | Kids | 1 | 2 | +1 | −0 | 1 |", report)
+        self.assertIn("1 other pinned folders have identical rules.", report)
+        self.assertIn("allow_large_removals", report)
+        self.assertIn("compare/" + "a" * 40 + "..." + "b" * 40, report)
 
 
 if __name__ == "__main__":

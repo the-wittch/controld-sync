@@ -64,6 +64,8 @@ def generate_hagezi_config(
         'cache_file = ".controld-sync-cache.json"',
         "atomic_replace = true",
         "fail_on_drift = false",
+        "max_removed_ratio = 0.5",
+        'recovery_dir = ".controld-sync-recovery"',
         "",
         "[profiles]",
         f"names = [{quote(profile_name)}]",
