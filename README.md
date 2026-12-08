@@ -267,14 +267,24 @@ job, so the artifact is the only copy of a snapshot from a failed restore.
 Scheduled failures open an issue, or comment on the open one.
 
 [`hagezi-update.yml`](.github/workflows/hagezi-update.yml) checks weekly for a
-newer HaGeZi commit and opens a PR that only changes the pinned SHAs, then
-starts CI on it. The PR description lists each folder whose rules change, with
-counts before and after, rules added and removed, and action changes. Mapped
-folders come first, and any that would trip `max_removed_ratio` are flagged.
-Run `python scripts/check_hagezi_update.py --report report.md` to see the same
+newer HaGeZi commit and opens a PR that only changes the pinned SHAs. The PR
+description lists each folder whose rules change, with counts before and
+after, rules added and removed, and action changes. Mapped folders come first,
+and any that would trip `max_removed_ratio` are flagged. Run
+`python scripts/check_hagezi_update.py --report report.md` to see the same
 table locally without changing anything. Nothing is applied until you merge
-the PR. It needs **Settings →
-Actions → General → Allow GitHub Actions to create and approve pull requests**.
+the PR.
+
+The PR needs CI's `test` check, and GitHub doesn't run workflows for a PR
+opened or pushed with the workflow's own `GITHUB_TOKEN`. So the workflow
+pushes and opens it with the secret `PIN_UPDATE_TOKEN` instead: a
+fine-grained personal access token (Settings → Developer settings →
+Fine-grained tokens) limited to this repository, with **Contents** and **Pull
+requests** set to Read and write. Renew it before it expires.
+
+Without it the workflow falls back to `GITHUB_TOKEN`, which needs **Settings → Actions
+→ General → Allow GitHub Actions to create and approve pull requests**. That
+PR then has no `test` check until you close and reopen it.
 
 Dependabot updates action pins weekly. The auto-merge workflow merges
 patch/minor Actions updates once CI passes, and only if the diff changes
